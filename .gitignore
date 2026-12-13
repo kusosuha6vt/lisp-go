@@ -1,0 +1,18 @@
+# Agent working notes & scratch files
+.agent/
+
+# Cloned course reference repos
+examples/
+
+# Build artifacts
+/lisp-go
+/bin/
+*.exe
+*.test
+*.out
+coverage.out
+
+# OS / Editor
+.DS_Store
+.idea/
+.vscode/
