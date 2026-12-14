@@ -1,0 +1,59 @@
+package main
+
+import (
+	"bufio"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"strings"
+
+	"lisp-go/internal/ast"
+	"lisp-go/internal/eval"
+	"lisp-go/internal/parser"
+)
+
+func main() {
+	reader := bufio.NewReader(os.Stdin)
+	ev := eval.New(eval.WithIO(reader, os.Stdout))
+
+	fmt.Fprintln(os.Stdout, "lisp-go calculator REPL (Ctrl+D to exit)")
+	for {
+		fmt.Fprint(os.Stdout, ">> ")
+		line, err := reader.ReadString('\n')
+		if err != nil {
+			if errors.Is(err, io.EOF) && strings.TrimSpace(line) == "" {
+				fmt.Fprintln(os.Stdout)
+				return
+			}
+			if !errors.Is(err, io.EOF) {
+				fmt.Fprintf(os.Stderr, "Input Error: %v\n", err)
+				os.Exit(1)
+			}
+		}
+
+		exprs, parseErr := parser.ParseAll(line)
+		if parseErr != nil {
+			fmt.Fprintf(os.Stderr, "Parse Error: %v\n", parseErr)
+			continue
+		}
+
+		for _, expr := range exprs {
+			res, evalErr := ev.Eval(expr)
+			if evalErr != nil {
+				fmt.Fprintf(os.Stderr, "Eval Error: %v\n", evalErr)
+				continue
+			}
+			out, showErr := ast.Show(res)
+			if showErr != nil {
+				fmt.Fprintf(os.Stderr, "Show Error: %v\n", showErr)
+				continue
+			}
+			fmt.Fprintln(os.Stdout, out)
+		}
+
+		if errors.Is(err, io.EOF) {
+			return
+		}
+	}
+}

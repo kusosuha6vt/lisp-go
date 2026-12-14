@@ -18,6 +18,51 @@ func Show(v Value) (string, error) {
 	return b.String(), nil
 }
 
+// Repr returns the display representation of an AST value used by ++, print,
+// read, and symbol: top-level String values are returned without surrounding
+// quotes, while all other values (including strings nested inside lists) use Show.
+func Repr(v Value) (string, error) {
+	if s, ok := v.(String); ok {
+		return string(s), nil
+	}
+	return Show(v)
+}
+
+// TypeName returns the Lisp type name reported by the typeof special form.
+func TypeName(v Value) (string, error) {
+	if v == nil {
+		return "", fmt.Errorf("typeof: %w", ErrInvalidValue)
+	}
+	switch val := v.(type) {
+	case Int:
+		return "int", nil
+	case Float:
+		return "float", nil
+	case String:
+		return "str", nil
+	case Bool:
+		return "bool", nil
+	case Symbol:
+		if !val.isValid() {
+			return "", fmt.Errorf("typeof: %w", ErrInvalidValue)
+		}
+		return "symbol", nil
+	case *List:
+		if _, ok := asValidList(val); !ok {
+			return "", fmt.Errorf("typeof: %w", ErrInvalidValue)
+		}
+		return "list", nil
+	case Op:
+		return "op", nil
+	case Pred:
+		return "pred", nil
+	case SpecialForm:
+		return "special-form", nil
+	default:
+		return "", fmt.Errorf("typeof: unsupported type %T: %w", v, ErrInvalidValue)
+	}
+}
+
 func writeShow(b *strings.Builder, v Value) error {
 	if v == nil {
 		return fmt.Errorf("show: %w", ErrInvalidValue)
@@ -71,6 +116,14 @@ func writeShow(b *strings.Builder, v Value) error {
 			l = l.tail
 		}
 		b.WriteByte(')')
+		return nil
+
+	case Op, Pred, SpecialForm:
+		text, ok := KeywordString(val)
+		if !ok {
+			return fmt.Errorf("show: unknown keyword %v: %w", val, ErrInvalidValue)
+		}
+		b.WriteString(text)
 		return nil
 
 	default:
