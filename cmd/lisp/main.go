@@ -11,13 +11,19 @@ import (
 	"lisp-go/internal/ast"
 	"lisp-go/internal/eval"
 	"lisp-go/internal/parser"
+	"lisp-go/stdlib"
 )
 
 func main() {
 	reader := bufio.NewReader(os.Stdin)
 	ev := eval.New(eval.WithIO(reader, os.Stdout))
 
-	fmt.Fprintln(os.Stdout, "lisp-go calculator REPL (Ctrl+D to exit)")
+	if _, err := ev.EvalSource(stdlib.Source); err != nil {
+		fmt.Fprintf(os.Stderr, "Stdlib Error: %v\n", err)
+		os.Exit(1)
+	}
+
+	fmt.Fprintln(os.Stdout, "lisp-go REPL (:l <file> to load, Ctrl+D to exit)")
 	for {
 		fmt.Fprint(os.Stdout, ">> ")
 		line, err := reader.ReadString('\n')
@@ -30,6 +36,21 @@ func main() {
 				fmt.Fprintf(os.Stderr, "Input Error: %v\n", err)
 				os.Exit(1)
 			}
+		}
+
+		trimmed := strings.TrimSpace(line)
+		if strings.HasPrefix(trimmed, ":l ") {
+			path := strings.TrimSpace(strings.TrimPrefix(trimmed, ":l "))
+			res, loadErr := ev.LoadFile(path)
+			if loadErr != nil {
+				fmt.Fprintf(os.Stderr, "Load Error: %v\n", loadErr)
+			} else if out, showErr := ast.Show(res); showErr == nil {
+				fmt.Fprintln(os.Stdout, out)
+			}
+			if errors.Is(err, io.EOF) {
+				return
+			}
+			continue
 		}
 
 		exprs, parseErr := parser.ParseAll(line)

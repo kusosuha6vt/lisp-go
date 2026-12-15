@@ -1,0 +1,6 @@
+(def error panic)
+(def nil '())
+(def nil? (lambda (l) (= l nil)))
+(def list (lambda () rest-args))
+(def list? (lambda (l) (= "list" (typeof l))))
+(def symbol? (lambda (s) (= "symbol" (typeof s))))

@@ -39,6 +39,12 @@ func Equal(a, b Value) bool {
 			return false
 		}
 		return equalLists(av, bv)
+	case *Lambda:
+		bv, ok := b.(*Lambda)
+		return ok && av == bv
+	case *Dambda:
+		bv, ok := b.(*Dambda)
+		return ok && av == bv
 	default:
 		return false
 	}

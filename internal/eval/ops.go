@@ -6,7 +6,7 @@ import (
 	"lisp-go/internal/ast"
 )
 
-func (e *Evaluator) evalOp(op ast.Op, tail *ast.List, form ast.Value) (ast.Value, error) {
+func (e *Evaluator) evalOp(op ast.Op, tail *ast.List, form ast.Value, scope ast.Environment) (ast.Value, error) {
 	if ast.IsNil(tail) {
 		return nil, fmt.Errorf("%w: operator without arguments in %s", ErrArity, formatForm(form))
 	}
@@ -15,7 +15,7 @@ func (e *Evaluator) evalOp(op ast.Op, tail *ast.List, form ast.Value) (ast.Value
 	if err != nil {
 		return nil, err
 	}
-	acc, err := e.Eval(firstRaw)
+	acc, err := e.EvalIn(firstRaw, scope)
 	if err != nil {
 		return nil, err
 	}
@@ -47,7 +47,7 @@ func (e *Evaluator) evalOp(op ast.Op, tail *ast.List, form ast.Value) (ast.Value
 		if err != nil {
 			return nil, err
 		}
-		arg, err := e.Eval(rawArg)
+		arg, err := e.EvalIn(rawArg, scope)
 		if err != nil {
 			return nil, err
 		}
@@ -133,7 +133,7 @@ func applyBinaryOp(op ast.Op, a, b ast.Value, form ast.Value) (ast.Value, error)
 	}
 }
 
-func (e *Evaluator) evalPred(pred ast.Pred, tail *ast.List, form ast.Value) (ast.Value, error) {
+func (e *Evaluator) evalPred(pred ast.Pred, tail *ast.List, form ast.Value, scope ast.Environment) (ast.Value, error) {
 	if ast.IsNil(tail) {
 		return nil, fmt.Errorf("%w: predicate without arguments in %s", ErrArity, formatForm(form))
 	}
@@ -142,7 +142,7 @@ func (e *Evaluator) evalPred(pred ast.Pred, tail *ast.List, form ast.Value) (ast
 	if err != nil {
 		return nil, err
 	}
-	prev, err := e.Eval(firstRaw)
+	prev, err := e.EvalIn(firstRaw, scope)
 	if err != nil {
 		return nil, err
 	}
@@ -157,7 +157,7 @@ func (e *Evaluator) evalPred(pred ast.Pred, tail *ast.List, form ast.Value) (ast
 		if err != nil {
 			return nil, err
 		}
-		next, err := e.Eval(rawArg)
+		next, err := e.EvalIn(rawArg, scope)
 		if err != nil {
 			return nil, err
 		}

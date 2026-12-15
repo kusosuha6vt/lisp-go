@@ -1,6 +1,5 @@
-// Package eval implements the core Lisp AST evaluator.
-// At this stage (stateless calculator), there is no environment or user-defined
-// functions yet — only primitives, variadic operators/predicates, and core special forms.
+// Package eval implements the Lisp AST evaluator with hierarchical environments,
+// lexical closures (lambda), and dynamic functions (dambda).
 package eval
 
 import (
@@ -12,14 +11,28 @@ import (
 	"strings"
 
 	"lisp-go/internal/ast"
+	"lisp-go/internal/env"
 	"lisp-go/internal/parser"
 )
 
-// Options configures evaluator behavior.
+var restArgsSym = mustSym("rest-args")
+
+func mustSym(name string) ast.Symbol {
+	s, err := ast.NewSymbol(name)
+	if err != nil {
+		panic(err)
+	}
+	return s
+}
+
+// Options configures evaluator and environment behavior.
 type Options struct {
-	// ImplicitListInterface, when true, lets car/cdr treat non-list atoms as
-	// single-element lists: (car x) -> x, (cdr x) -> nil.
+	// ImplicitListInterface lets car/cdr treat non-list atoms as 1-element lists.
 	ImplicitListInterface bool
+	// AutoQuoting returns unbound symbols as themselves instead of raising an error.
+	AutoQuoting bool
+	// ImmutableMode forbids set! and re-defining an existing binding in the same scope.
+	ImmutableMode bool
 }
 
 // Option is a functional option for configuring an Evaluator.
@@ -49,14 +62,29 @@ func WithImplicitListInterface(enabled bool) Option {
 	}
 }
 
-// Evaluator evaluates Lisp AST values.
-type Evaluator struct {
-	opts Options
-	in   *bufio.Reader
-	out  io.Writer
+// WithAutoQuoting enables or disables returning unbound symbols as themselves.
+func WithAutoQuoting(enabled bool) Option {
+	return func(e *Evaluator) {
+		e.opts.AutoQuoting = enabled
+	}
 }
 
-// New constructs an Evaluator with os.Stdin/os.Stdout by default.
+// WithImmutableMode forbids set! and re-defining an existing name in the same scope.
+func WithImmutableMode(enabled bool) Option {
+	return func(e *Evaluator) {
+		e.opts.ImmutableMode = enabled
+	}
+}
+
+// Evaluator evaluates Lisp AST values in a root environment.
+type Evaluator struct {
+	opts   Options
+	global *env.Env
+	in     *bufio.Reader
+	out    io.Writer
+}
+
+// New constructs an Evaluator with a fresh global environment.
 func New(opts ...Option) *Evaluator {
 	e := &Evaluator{
 		in:  bufio.NewReader(os.Stdin),
@@ -67,13 +95,57 @@ func New(opts ...Option) *Evaluator {
 			opt(e)
 		}
 	}
+	e.global = env.New(env.Config{
+		AutoQuoting:   e.opts.AutoQuoting,
+		ImmutableMode: e.opts.ImmutableMode,
+	})
 	return e
 }
 
-// Eval evaluates a single AST value and returns the resulting AST value.
+// GlobalEnv returns the evaluator's root environment.
+func (e *Evaluator) GlobalEnv() ast.Environment {
+	return e.global
+}
+
+// EvalSource parses and evaluates all top-level expressions in src sequentially,
+// returning the value of the last expression (or ast.Nil if src has no expressions).
+func (e *Evaluator) EvalSource(src string) (ast.Value, error) {
+	exprs, err := parser.ParseAll(src)
+	if err != nil {
+		return nil, err
+	}
+	var last ast.Value = ast.Nil
+	for _, expr := range exprs {
+		last, err = e.Eval(expr)
+		if err != nil {
+			return nil, err
+		}
+	}
+	return last, nil
+}
+
+// LoadFile reads a UTF-8 Lisp source file and evaluates it in the global environment.
+func (e *Evaluator) LoadFile(path string) (ast.Value, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	return e.EvalSource(string(data))
+}
+
+// Eval evaluates expr in the evaluator's global environment.
 func (e *Evaluator) Eval(expr ast.Value) (ast.Value, error) {
+	return e.EvalIn(expr, e.global)
+}
+
+// EvalIn evaluates expr in the specified environment.
+func (e *Evaluator) EvalIn(expr ast.Value, scope ast.Environment) (ast.Value, error) {
 	if expr == nil {
 		return nil, ast.ErrInvalidValue
+	}
+
+	if sym, ok := expr.(ast.Symbol); ok {
+		return scope.Get(sym)
 	}
 
 	if !ast.IsList(expr) {
@@ -92,24 +164,28 @@ func (e *Evaluator) Eval(expr ast.Value) (ast.Value, error) {
 		return nil, err
 	}
 
-	head, err := e.Eval(rawHead)
+	head, err := e.EvalIn(rawHead, scope)
 	if err != nil {
 		return nil, err
 	}
 
 	switch h := head.(type) {
 	case ast.Op:
-		return e.evalOp(h, tail, expr)
+		return e.evalOp(h, tail, expr, scope)
 	case ast.Pred:
-		return e.evalPred(h, tail, expr)
+		return e.evalPred(h, tail, expr, scope)
 	case ast.SpecialForm:
-		return e.evalSpecialForm(h, tail, expr)
+		return e.evalSpecialForm(h, tail, expr, scope)
+	case *ast.Lambda:
+		return e.callLambda(h, tail, expr, scope)
+	case *ast.Dambda:
+		return e.callDambda(h, tail, expr, scope)
 	default:
 		return nil, fmt.Errorf("%w: %s in %s", ErrNotCallable, formatForm(head), formatForm(expr))
 	}
 }
 
-func (e *Evaluator) evalSpecialForm(sf ast.SpecialForm, tail *ast.List, form ast.Value) (ast.Value, error) {
+func (e *Evaluator) evalSpecialForm(sf ast.SpecialForm, tail *ast.List, form ast.Value, scope ast.Environment) (ast.Value, error) {
 	switch sf {
 	case ast.SFQuote:
 		args, err := expectArgs(tail, 1, form)
@@ -123,7 +199,7 @@ func (e *Evaluator) evalSpecialForm(sf ast.SpecialForm, tail *ast.List, form ast
 		if err != nil {
 			return nil, err
 		}
-		val, err := e.Eval(args[0])
+		val, err := e.EvalIn(args[0], scope)
 		if err != nil {
 			return nil, err
 		}
@@ -138,11 +214,11 @@ func (e *Evaluator) evalSpecialForm(sf ast.SpecialForm, tail *ast.List, form ast
 		if err != nil {
 			return nil, err
 		}
-		head, err := e.Eval(args[0])
+		head, err := e.EvalIn(args[0], scope)
 		if err != nil {
 			return nil, err
 		}
-		rest, err := e.Eval(args[1])
+		rest, err := e.EvalIn(args[1], scope)
 		if err != nil {
 			return nil, err
 		}
@@ -157,7 +233,7 @@ func (e *Evaluator) evalSpecialForm(sf ast.SpecialForm, tail *ast.List, form ast
 		if err != nil {
 			return nil, err
 		}
-		arg, err := e.Eval(args[0])
+		arg, err := e.EvalIn(args[0], scope)
 		if err != nil {
 			return nil, err
 		}
@@ -178,7 +254,7 @@ func (e *Evaluator) evalSpecialForm(sf ast.SpecialForm, tail *ast.List, form ast
 		if err != nil {
 			return nil, err
 		}
-		arg, err := e.Eval(args[0])
+		arg, err := e.EvalIn(args[0], scope)
 		if err != nil {
 			return nil, err
 		}
@@ -195,25 +271,25 @@ func (e *Evaluator) evalSpecialForm(sf ast.SpecialForm, tail *ast.List, form ast
 		return res, nil
 
 	case ast.SFCond:
-		return e.evalCond(tail, form)
+		return e.evalCond(tail, form, scope)
 
 	case ast.SFEval:
 		args, err := expectArgs(tail, 1, form)
 		if err != nil {
 			return nil, err
 		}
-		tree, err := e.Eval(args[0])
+		tree, err := e.EvalIn(args[0], scope)
 		if err != nil {
 			return nil, err
 		}
-		return e.Eval(tree)
+		return e.EvalIn(tree, scope)
 
 	case ast.SFSymbol:
 		args, err := expectArgs(tail, 1, form)
 		if err != nil {
 			return nil, err
 		}
-		val, err := e.Eval(args[0])
+		val, err := e.EvalIn(args[0], scope)
 		if err != nil {
 			return nil, err
 		}
@@ -228,20 +304,215 @@ func (e *Evaluator) evalSpecialForm(sf ast.SpecialForm, tail *ast.List, form ast
 		return sym, nil
 
 	case ast.SFDo:
-		return e.evalDo(tail)
+		return e.evalDo(tail, scope)
 
 	case ast.SFPrint:
-		return e.evalPrint(tail, form)
+		return e.evalPrint(tail, form, scope)
 
 	case ast.SFRead:
-		return e.evalRead(tail, form)
+		return e.evalRead(tail, form, scope)
+
+	case ast.SFDef:
+		return e.evalBindPairs(tail, form, scope, false)
+
+	case ast.SFSet:
+		return e.evalBindPairs(tail, form, scope, true)
+
+	case ast.SFLambda:
+		params, body, err := parseCallableForm(tail, form)
+		if err != nil {
+			return nil, err
+		}
+		return &ast.Lambda{Params: params, Body: body, Env: scope}, nil
+
+	case ast.SFDambda:
+		params, body, err := parseCallableForm(tail, form)
+		if err != nil {
+			return nil, err
+		}
+		return &ast.Dambda{Params: params, Body: body}, nil
+
+	case ast.SFPanic:
+		parts, err := e.evalDisplayArgs(tail, form, scope)
+		if err != nil {
+			return nil, err
+		}
+		return nil, fmt.Errorf("%w: %s", ErrPanic, strings.Join(parts, " "))
 
 	default:
 		return nil, fmt.Errorf("%w: unsupported special form %s", ErrNotCallable, formatForm(form))
 	}
 }
 
-func (e *Evaluator) evalCond(tail *ast.List, form ast.Value) (ast.Value, error) {
+func (e *Evaluator) evalBindPairs(tail *ast.List, form ast.Value, scope ast.Environment, isSet bool) (ast.Value, error) {
+	cur := tail
+	for !ast.IsNil(cur) {
+		rawName, err := ast.Car(cur)
+		if err != nil {
+			return nil, err
+		}
+		sym, ok := rawName.(ast.Symbol)
+		if !ok || !ast.IsSymbol(sym) {
+			return nil, fmt.Errorf("%w: expected symbol name, got %s in %s", ErrType, formatForm(rawName), formatForm(form))
+		}
+
+		afterName, err := ast.Cdr(cur)
+		if err != nil {
+			return nil, err
+		}
+		if ast.IsNil(afterName) {
+			return nil, fmt.Errorf("%w: expected name-value pairs in %s", ErrArity, formatForm(form))
+		}
+
+		rawVal, err := ast.Car(afterName)
+		if err != nil {
+			return nil, err
+		}
+		val, err := e.EvalIn(rawVal, scope)
+		if err != nil {
+			return nil, err
+		}
+
+		if isSet {
+			if err := scope.Set(sym, val); err != nil {
+				return nil, fmt.Errorf("in %s: %w", formatForm(form), err)
+			}
+		} else {
+			if err := scope.Define(sym, val); err != nil {
+				return nil, fmt.Errorf("in %s: %w", formatForm(form), err)
+			}
+		}
+
+		cur, err = ast.Cdr(afterName)
+		if err != nil {
+			return nil, err
+		}
+	}
+	return ast.Nil, nil
+}
+
+func parseCallableForm(tail *ast.List, form ast.Value) (*ast.List, ast.Value, error) {
+	args, err := expectArgs(tail, 2, form)
+	if err != nil {
+		return nil, nil, err
+	}
+	params, ok := args[0].(*ast.List)
+	if !ok || !ast.IsList(params) {
+		return nil, nil, fmt.Errorf("%w: parameter list must be a list, got %s in %s", ErrType, formatForm(args[0]), formatForm(form))
+	}
+	// Validate every parameter is a symbol without mutating params.
+	for cur := params; !ast.IsNil(cur); {
+		p, err := ast.Car(cur)
+		if err != nil {
+			return nil, nil, err
+		}
+		if !ast.IsSymbol(p) {
+			return nil, nil, fmt.Errorf("%w: parameter must be a symbol, got %s in %s", ErrType, formatForm(p), formatForm(form))
+		}
+		cur, err = ast.Cdr(cur)
+		if err != nil {
+			return nil, nil, err
+		}
+	}
+	return params, args[1], nil
+}
+
+func (e *Evaluator) callLambda(fn *ast.Lambda, tail *ast.List, form ast.Value, callScope ast.Environment) (ast.Value, error) {
+	newScope := fn.Env.Child()
+	remParams, partial, err := e.bindCallArgs(fn.Params, tail, callScope, newScope)
+	if err != nil {
+		return nil, fmt.Errorf("in %s: %w", formatForm(form), err)
+	}
+	if partial {
+		return &ast.Lambda{Params: remParams, Body: fn.Body, Env: newScope}, nil
+	}
+	return e.EvalIn(fn.Body, newScope)
+}
+
+func (e *Evaluator) callDambda(fn *ast.Dambda, tail *ast.List, form ast.Value, callScope ast.Environment) (ast.Value, error) {
+	newScope := callScope.Child()
+	_, partial, err := e.bindCallArgs(fn.Params, tail, callScope, newScope)
+	if err != nil {
+		return nil, fmt.Errorf("in %s: %w", formatForm(form), err)
+	}
+	if partial {
+		return nil, fmt.Errorf("%w: partial application is not supported for dambda in %s", ErrArity, formatForm(form))
+	}
+	return e.EvalIn(fn.Body, newScope)
+}
+
+// bindCallArgs evaluates call arguments in callScope and binds them into targetScope.
+// If arguments run out before params, it returns (remainingParams, true, nil).
+// If params run out first, extra evaluated arguments are bound to rest-args.
+func (e *Evaluator) bindCallArgs(params, args *ast.List, callScope, targetScope ast.Environment) (*ast.List, bool, error) {
+	pCur := params
+	aCur := args
+
+	for {
+		if ast.IsNil(pCur) {
+			var extras []ast.Value
+			for !ast.IsNil(aCur) {
+				rawArg, err := ast.Car(aCur)
+				if err != nil {
+					return nil, false, err
+				}
+				val, err := e.EvalIn(rawArg, callScope)
+				if err != nil {
+					return nil, false, err
+				}
+				extras = append(extras, val)
+				aCur, err = ast.Cdr(aCur)
+				if err != nil {
+					return nil, false, err
+				}
+			}
+
+			restList := ast.Nil
+			for i := len(extras) - 1; i >= 0; i-- {
+				var err error
+				restList, err = ast.Cons(extras[i], restList)
+				if err != nil {
+					return nil, false, err
+				}
+			}
+			if err := targetScope.Define(restArgsSym, restList); err != nil {
+				return nil, false, err
+			}
+			return ast.Nil, false, nil
+		}
+
+		if ast.IsNil(aCur) {
+			return pCur, true, nil
+		}
+
+		pVal, err := ast.Car(pCur)
+		if err != nil {
+			return nil, false, err
+		}
+		aRaw, err := ast.Car(aCur)
+		if err != nil {
+			return nil, false, err
+		}
+		val, err := e.EvalIn(aRaw, callScope)
+		if err != nil {
+			return nil, false, err
+		}
+		if err := targetScope.Define(pVal.(ast.Symbol), val); err != nil {
+			return nil, false, err
+		}
+
+		pCur, err = ast.Cdr(pCur)
+		if err != nil {
+			return nil, false, err
+		}
+		aCur, err = ast.Cdr(aCur)
+		if err != nil {
+			return nil, false, err
+		}
+	}
+}
+
+func (e *Evaluator) evalCond(tail *ast.List, form ast.Value, scope ast.Environment) (ast.Value, error) {
 	if ast.IsNil(tail) {
 		return nil, fmt.Errorf("%w: empty cond in %s", ErrArity, formatForm(form))
 	}
@@ -257,12 +528,11 @@ func (e *Evaluator) evalCond(tail *ast.List, form ast.Value) (ast.Value, error) 
 			return nil, err
 		}
 
-		// Single remaining expression is the else branch.
 		if ast.IsNil(afterFirst) {
-			return e.Eval(first)
+			return e.EvalIn(first, scope)
 		}
 
-		condVal, err := e.Eval(first)
+		condVal, err := e.EvalIn(first, scope)
 		if err != nil {
 			return nil, err
 		}
@@ -276,7 +546,7 @@ func (e *Evaluator) evalCond(tail *ast.List, form ast.Value) (ast.Value, error) 
 			return nil, err
 		}
 		if bool(b) {
-			return e.Eval(branch)
+			return e.EvalIn(branch, scope)
 		}
 
 		cur, err = ast.Cdr(afterFirst)
@@ -288,7 +558,7 @@ func (e *Evaluator) evalCond(tail *ast.List, form ast.Value) (ast.Value, error) 
 	return nil, fmt.Errorf("%w in %s", ErrNoMatchingCondBranch, formatForm(form))
 }
 
-func (e *Evaluator) evalDo(tail *ast.List) (ast.Value, error) {
+func (e *Evaluator) evalDo(tail *ast.List, scope ast.Environment) (ast.Value, error) {
 	var result ast.Value = ast.Nil
 	cur := tail
 	for !ast.IsNil(cur) {
@@ -296,7 +566,7 @@ func (e *Evaluator) evalDo(tail *ast.List) (ast.Value, error) {
 		if err != nil {
 			return nil, err
 		}
-		result, err = e.Eval(raw)
+		result, err = e.EvalIn(raw, scope)
 		if err != nil {
 			return nil, err
 		}
@@ -308,8 +578,8 @@ func (e *Evaluator) evalDo(tail *ast.List) (ast.Value, error) {
 	return result, nil
 }
 
-func (e *Evaluator) evalPrint(tail *ast.List, form ast.Value) (ast.Value, error) {
-	parts, err := e.evalDisplayArgs(tail, form)
+func (e *Evaluator) evalPrint(tail *ast.List, form ast.Value, scope ast.Environment) (ast.Value, error) {
+	parts, err := e.evalDisplayArgs(tail, form, scope)
 	if err != nil {
 		return nil, err
 	}
@@ -319,9 +589,9 @@ func (e *Evaluator) evalPrint(tail *ast.List, form ast.Value) (ast.Value, error)
 	return ast.Nil, nil
 }
 
-func (e *Evaluator) evalRead(tail *ast.List, form ast.Value) (ast.Value, error) {
+func (e *Evaluator) evalRead(tail *ast.List, form ast.Value, scope ast.Environment) (ast.Value, error) {
 	if !ast.IsNil(tail) {
-		parts, err := e.evalDisplayArgs(tail, form)
+		parts, err := e.evalDisplayArgs(tail, form, scope)
 		if err != nil {
 			return nil, err
 		}
@@ -348,7 +618,7 @@ func (e *Evaluator) evalRead(tail *ast.List, form ast.Value) (ast.Value, error) 
 	return val, nil
 }
 
-func (e *Evaluator) evalDisplayArgs(tail *ast.List, form ast.Value) ([]string, error) {
+func (e *Evaluator) evalDisplayArgs(tail *ast.List, form ast.Value, scope ast.Environment) ([]string, error) {
 	var parts []string
 	cur := tail
 	for !ast.IsNil(cur) {
@@ -356,7 +626,7 @@ func (e *Evaluator) evalDisplayArgs(tail *ast.List, form ast.Value) ([]string, e
 		if err != nil {
 			return nil, err
 		}
-		val, err := e.Eval(raw)
+		val, err := e.EvalIn(raw, scope)
 		if err != nil {
 			return nil, err
 		}
@@ -373,8 +643,6 @@ func (e *Evaluator) evalDisplayArgs(tail *ast.List, form ast.Value) ([]string, e
 	return parts, nil
 }
 
-// expectArgs collects exactly count arguments from tail, reporting the enclosing
-// form in any arity error.
 func expectArgs(tail *ast.List, count int, form ast.Value) ([]ast.Value, error) {
 	args := make([]ast.Value, 0, count)
 	cur := tail

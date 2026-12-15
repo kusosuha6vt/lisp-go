@@ -20,4 +20,7 @@ var (
 
 	// ErrRead is returned when the read special form fails to read or parse input.
 	ErrRead = errors.New("eval: read failed")
+
+	// ErrPanic is returned when the Lisp panic/error special form is invoked.
+	ErrPanic = errors.New("eval: panic")
 )

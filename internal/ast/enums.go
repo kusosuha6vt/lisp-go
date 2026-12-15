@@ -42,6 +42,11 @@ const (
 	SFDo
 	SFPrint
 	SFRead
+	SFDef
+	SFSet
+	SFLambda
+	SFDambda
+	SFPanic
 )
 
 func (SpecialForm) isValue() {}
@@ -73,6 +78,11 @@ var valueToString = map[Value]string{
 	SFDo:     "do",
 	SFPrint:  "print",
 	SFRead:   "read",
+	SFDef:    "def",
+	SFSet:    "set!",
+	SFLambda: "lambda",
+	SFDambda: "dambda",
+	SFPanic:  "panic",
 }
 
 var stringToValue map[string]Value

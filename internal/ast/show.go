@@ -58,6 +58,10 @@ func TypeName(v Value) (string, error) {
 		return "pred", nil
 	case SpecialForm:
 		return "special-form", nil
+	case *Lambda:
+		return "lambda", nil
+	case *Dambda:
+		return "dambda", nil
 	default:
 		return "", fmt.Errorf("typeof: unsupported type %T: %w", v, ErrInvalidValue)
 	}
@@ -126,6 +130,18 @@ func writeShow(b *strings.Builder, v Value) error {
 		b.WriteString(text)
 		return nil
 
+	case *Lambda:
+		if val == nil {
+			return fmt.Errorf("show: %w", ErrInvalidValue)
+		}
+		return writeCallable(b, SFLambda, val.Params, val.Body)
+
+	case *Dambda:
+		if val == nil {
+			return fmt.Errorf("show: %w", ErrInvalidValue)
+		}
+		return writeCallable(b, SFDambda, val.Params, val.Body)
+
 	default:
 		return fmt.Errorf("show: unsupported type %T: %w", v, ErrInvalidValue)
 	}
@@ -143,4 +159,20 @@ func formatFloat(f float64) string {
 		s += ".0"
 	}
 	return s
+}
+
+func writeCallable(b *strings.Builder, kw SpecialForm, params *List, body Value) error {
+	name, _ := KeywordString(kw)
+	b.WriteByte('(')
+	b.WriteString(name)
+	b.WriteByte(' ')
+	if err := writeShow(b, params); err != nil {
+		return err
+	}
+	b.WriteByte(' ')
+	if err := writeShow(b, body); err != nil {
+		return err
+	}
+	b.WriteByte(')')
+	return nil
 }
