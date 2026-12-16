@@ -60,7 +60,12 @@ func main() {
 		}
 
 		for _, expr := range exprs {
-			res, evalErr := ev.Eval(expr)
+			expanded, expandErr := ev.MacroExpand(expr)
+			if expandErr != nil {
+				fmt.Fprintf(os.Stderr, "MacroExpand Error: %v\n", expandErr)
+				continue
+			}
+			res, evalErr := ev.Eval(expanded)
 			if evalErr != nil {
 				fmt.Fprintf(os.Stderr, "Eval Error: %v\n", evalErr)
 				continue

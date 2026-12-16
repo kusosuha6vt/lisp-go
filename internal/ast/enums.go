@@ -46,6 +46,8 @@ const (
 	SFSet
 	SFLambda
 	SFDambda
+	SFRacro
+	SFDefmacro
 	SFPanic
 )
 
@@ -80,9 +82,11 @@ var valueToString = map[Value]string{
 	SFRead:   "read",
 	SFDef:    "def",
 	SFSet:    "set!",
-	SFLambda: "lambda",
-	SFDambda: "dambda",
-	SFPanic:  "panic",
+	SFLambda:   "lambda",
+	SFDambda:   "dambda",
+	SFRacro:    "racro",
+	SFDefmacro: "defmacro",
+	SFPanic:    "panic",
 }
 
 var stringToValue map[string]Value

@@ -25,6 +25,14 @@ func mustSym(name string) ast.Symbol {
 	return s
 }
 
+func mustConsVal(head, tail ast.Value) *ast.List {
+	l, err := ast.Cons(head, tail)
+	if err != nil {
+		panic(err)
+	}
+	return l
+}
+
 // Options configures evaluator and environment behavior.
 type Options struct {
 	// ImplicitListInterface lets car/cdr treat non-list atoms as 1-element lists.
@@ -80,11 +88,12 @@ func WithImmutableMode(enabled bool) Option {
 type Evaluator struct {
 	opts   Options
 	global *env.Env
+	macros *env.Env
 	in     *bufio.Reader
 	out    io.Writer
 }
 
-// New constructs an Evaluator with a fresh global environment.
+// New constructs an Evaluator with fresh global and macro environments.
 func New(opts ...Option) *Evaluator {
 	e := &Evaluator{
 		in:  bufio.NewReader(os.Stdin),
@@ -99,6 +108,7 @@ func New(opts ...Option) *Evaluator {
 		AutoQuoting:   e.opts.AutoQuoting,
 		ImmutableMode: e.opts.ImmutableMode,
 	})
+	e.macros = env.New(env.Config{})
 	return e
 }
 
@@ -116,7 +126,11 @@ func (e *Evaluator) EvalSource(src string) (ast.Value, error) {
 	}
 	var last ast.Value = ast.Nil
 	for _, expr := range exprs {
-		last, err = e.Eval(expr)
+		expanded, err := e.MacroExpand(expr)
+		if err != nil {
+			return nil, err
+		}
+		last, err = e.Eval(expanded)
 		if err != nil {
 			return nil, err
 		}
@@ -180,6 +194,8 @@ func (e *Evaluator) EvalIn(expr ast.Value, scope ast.Environment) (ast.Value, er
 		return e.callLambda(h, tail, expr, scope)
 	case *ast.Dambda:
 		return e.callDambda(h, tail, expr, scope)
+	case *ast.Racro:
+		return e.callRacro(h, tail, expr, scope)
 	default:
 		return nil, fmt.Errorf("%w: %s in %s", ErrNotCallable, formatForm(head), formatForm(expr))
 	}
@@ -331,6 +347,35 @@ func (e *Evaluator) evalSpecialForm(sf ast.SpecialForm, tail *ast.List, form ast
 			return nil, err
 		}
 		return &ast.Dambda{Params: params, Body: body}, nil
+
+	case ast.SFRacro:
+		params, body, err := parseCallableForm(tail, form)
+		if err != nil {
+			return nil, err
+		}
+		return &ast.Racro{Params: params, Body: body}, nil
+
+	case ast.SFDefmacro:
+		args, err := expectArgs(tail, 3, form)
+		if err != nil {
+			return nil, err
+		}
+		name, ok := args[0].(ast.Symbol)
+		if !ok || !ast.IsSymbol(name) {
+			return nil, fmt.Errorf("%w: defmacro name must be a symbol, got %s in %s", ErrType, formatForm(args[0]), formatForm(form))
+		}
+		paramsTail, err := ast.Cons(args[1], mustConsVal(args[2], ast.Nil))
+		if err != nil {
+			return nil, err
+		}
+		params, body, err := parseCallableForm(paramsTail, form)
+		if err != nil {
+			return nil, err
+		}
+		if err := e.macros.Define(name, &ast.Lambda{Params: params, Body: body, Env: scope}); err != nil {
+			return nil, fmt.Errorf("in %s: %w", formatForm(form), err)
+		}
+		return ast.Nil, nil
 
 	case ast.SFPanic:
 		parts, err := e.evalDisplayArgs(tail, form, scope)

@@ -24,3 +24,12 @@ type Dambda struct {
 }
 
 func (*Dambda) isValue() {}
+
+// Racro represents a first-class runtime macro (fexpr) performing template
+// substitution in an empty environment before evaluating in the call scope.
+type Racro struct {
+	Params *List
+	Body   Value
+}
+
+func (*Racro) isValue() {}

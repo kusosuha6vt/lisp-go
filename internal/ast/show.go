@@ -62,6 +62,8 @@ func TypeName(v Value) (string, error) {
 		return "lambda", nil
 	case *Dambda:
 		return "dambda", nil
+	case *Racro:
+		return "racro", nil
 	default:
 		return "", fmt.Errorf("typeof: unsupported type %T: %w", v, ErrInvalidValue)
 	}
@@ -141,6 +143,12 @@ func writeShow(b *strings.Builder, v Value) error {
 			return fmt.Errorf("show: %w", ErrInvalidValue)
 		}
 		return writeCallable(b, SFDambda, val.Params, val.Body)
+
+	case *Racro:
+		if val == nil {
+			return fmt.Errorf("show: %w", ErrInvalidValue)
+		}
+		return writeCallable(b, SFRacro, val.Params, val.Body)
 
 	default:
 		return fmt.Errorf("show: unsupported type %T: %w", v, ErrInvalidValue)

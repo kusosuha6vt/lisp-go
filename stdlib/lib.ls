@@ -1,6 +1,145 @@
+; Core bindings
 (def error panic)
 (def nil '())
 (def nil? (lambda (l) (= l nil)))
 (def list (lambda () rest-args))
 (def list? (lambda (l) (= "list" (typeof l))))
 (def symbol? (lambda (s) (= "symbol" (typeof s))))
+
+; Runtime macro helper
+(def defracro (racro (name args body) (def name (racro args body))))
+
+; Compile-time macros
+(defmacro defn (name args)
+  (list def name
+    (list lambda args
+      (cond
+        (nil? rest-args) nil
+        (nil? (cdr rest-args)) (car rest-args)
+        (cons do rest-args)))))
+
+(defmacro += (name n) (list set! name (list + name n)))
+(defmacro -= (name n) (list set! name (list - name n)))
+
+; Lazy boolean monoids
+(defmacro or ()
+  (cond
+    (nil? rest-args) false
+    (nil? (cdr rest-args)) (car rest-args)
+    (list cond (car rest-args) true (cons 'or (cdr rest-args)))))
+
+(defmacro and ()
+  (cond
+    (nil? rest-args) true
+    (nil? (cdr rest-args)) (car rest-args)
+    (list cond (car rest-args) (cons 'and (cdr rest-args)) false)))
+
+(defn not (b) (= false b))
+
+; Recursion & combinators
+(defn fix (f) (f f))
+(defn id (x) x)
+(defn inc (a) (+ a 1))
+
+(def deep-map (fix (lambda (self f l)
+  (cond
+    (list? l)
+      (cond
+        (nil? l) nil
+        (cons ((self self) f (car l)) ((self self) f (cdr l))))
+    (f l)))))
+
+(defn n-times (n f x)
+  (cond
+    (<= n 0) x
+    (n-times (- n 1) f (f x))))
+
+; Lists
+(defn list-ref (i l)
+  (cond
+    (< i 0) (error "index < 0")
+    (nil? l) (error "index out of bounds")
+    (= i 0) (car l)
+    (list-ref (- i 1) (cdr l))))
+
+(defn range (from to)
+  (cond
+    (> from to) nil
+    (cons from (range (+ from 1) to))))
+
+(defn take (n l)
+  (cond
+    (<= n 0) nil
+    (nil? l) nil
+    (cons (car l) (take (- n 1) (cdr l)))))
+
+(defn drop (n l)
+  (cond
+    (<= n 0) l
+    (nil? l) nil
+    (drop (- n 1) (cdr l))))
+
+(defn map (f l)
+  (cond
+    (nil? l) nil
+    (cons (f (car l)) (map f (cdr l)))))
+
+(defn zip-with (f xs ys)
+  (cond
+    (or (nil? xs) (nil? ys)) nil
+    (cons (f (car xs) (car ys)) (zip-with f (cdr xs) (cdr ys)))))
+
+(defn repeat (n x)
+  (cond
+    (<= n 0) nil
+    (cons x (repeat (- n 1) x))))
+
+(defn intersperse (e l)
+  (cond
+    (nil? l) nil
+    (nil? (cdr l)) l
+    (cons (car l) (cons e (intersperse e (cdr l))))))
+
+(defn filter (f l)
+  (cond
+    (nil? l) nil
+    (f (car l)) (cons (car l) (filter f (cdr l)))
+    (filter f (cdr l))))
+
+(defn reduce (f acc l)
+  (cond
+    (nil? l) acc
+    (reduce f (f acc (car l)) (cdr l))))
+(def foldl reduce)
+
+(defn foldr (f acc l)
+  (cond
+    (nil? l) acc
+    (f (foldr f acc (cdr l)) (car l))))
+
+(defn append (a b) (foldr (lambda (acc v) (cons v acc)) b a))
+(def length (reduce (lambda (acc _) (+ acc 1)) 0))
+(def reverse (reduce (lambda (acc x) (cons x acc)) nil))
+(def concat (reduce (lambda (acc e) (append acc e)) nil))
+
+(defn all (f l)
+  (cond
+    (nil? l) true
+    (f (car l)) (all f (cdr l))
+    false))
+
+(defn any (f l)
+  (cond
+    (nil? l) false
+    (f (car l)) true
+    (any f (cdr l))))
+
+(defn contains? (elem l) (any (lambda (e) (= e elem)) l))
+
+(defn distinct (l)
+  (cond
+    (nil? l) nil
+    (contains? (car l) (cdr l)) (distinct (cdr l))
+    (cons (car l) (distinct (cdr l)))))
+
+(defn apply (f args) (eval (cons f args)))

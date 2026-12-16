@@ -45,6 +45,9 @@ func Equal(a, b Value) bool {
 	case *Dambda:
 		bv, ok := b.(*Dambda)
 		return ok && av == bv
+	case *Racro:
+		bv, ok := b.(*Racro)
+		return ok && av == bv
 	default:
 		return false
 	}
