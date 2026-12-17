@@ -143,3 +143,43 @@
     (cons (car l) (distinct (cdr l)))))
 
 (defn apply (f args) (eval (cons f args)))
+
+; Pattern matching (library-only, no core changes)
+(defn maybe-append (a b)
+  (cond
+    (= a false) false
+    (= b false) false
+    (append a b)))
+
+(defn pm-codegen (t v)
+  (cond
+    (symbol? t)
+      (cond
+        (= t '_) nil
+        (list t (list quote v)))
+    (list? t)
+      (cond
+        (not (list? v)) false
+        (and (nil? t) (nil? v)) nil
+        (nil? t) false
+        (= '& (car t))
+          (cond
+            (nil? (cdr t)) (error "expected symbol after & in pattern")
+            (not (nil? (cdr (cdr t)))) (error "expected exactly one symbol after & in pattern")
+            (not (symbol? (car (cdr t)))) (error (++ "expected symbol after & in pattern, got " (car (cdr t))))
+            (= (car (cdr t)) '_) nil
+            (list (car (cdr t)) (list quote v)))
+        (nil? v) false
+        (maybe-append (pm-codegen (car t) (car v)) (pm-codegen (cdr t) (cdr v))))
+    (= t v) nil
+    false))
+
+(defn pm-final (t v)
+  (def code (pm-codegen t v))
+  (cond
+    (= code false) false
+    (list do (cons def code) true)))
+
+(defn match? (t v) (not (= false (pm-codegen t v))))
+
+(defracro pm (t v) (eval (pm-final t v)))
