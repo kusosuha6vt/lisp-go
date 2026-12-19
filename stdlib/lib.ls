@@ -62,10 +62,11 @@
     (= i 0) (car l)
     (list-ref (- i 1) (cdr l))))
 
-(defn range (from to)
+(defn range-impl (acc from to)
   (cond
-    (> from to) nil
-    (cons from (range (+ from 1) to))))
+    (> from to) acc
+    (range-impl (cons to acc) from (- to 1))))
+(def range (range-impl nil))
 
 (defn take (n l)
   (cond
@@ -83,6 +84,13 @@
   (cond
     (nil? l) nil
     (cons (f (car l)) (map f (cdr l)))))
+
+(defn map-reverse-impl (acc f l)
+  (cond
+    (nil? l) acc
+    (map-reverse-impl (cons (f (car l)) acc) f (cdr l))))
+(def map-reverse (map-reverse-impl nil))
+(defn map-tco (f l) (reverse (map-reverse f l)))
 
 (defn zip-with (f xs ys)
   (cond
@@ -106,6 +114,16 @@
     (f (car l)) (cons (car l) (filter f (cdr l)))
     (filter f (cdr l))))
 
+(defn filter-reverse-impl (acc f l)
+  (cond
+    (nil? l) acc
+    (filter-reverse-impl
+      (cond (f (car l)) (cons (car l) acc) acc)
+      f
+      (cdr l))))
+(def filter-reverse (filter-reverse-impl nil))
+(defn filter-tco (f l) (reverse (filter-reverse f l)))
+
 (defn reduce (f acc l)
   (cond
     (nil? l) acc
@@ -118,6 +136,10 @@
     (f (foldr f acc (cdr l)) (car l))))
 
 (defn append (a b) (foldr (lambda (acc v) (cons v acc)) b a))
+(defn append-reverse (a b)
+  (cond
+    (nil? a) b
+    (append-reverse (cdr a) (cons (car a) b))))
 (def length (reduce (lambda (acc _) (+ acc 1)) 0))
 (def reverse (reduce (lambda (acc x) (cons x acc)) nil))
 (def concat (reduce (lambda (acc e) (append acc e)) nil))
@@ -141,6 +163,27 @@
     (nil? l) nil
     (contains? (car l) (cdr l)) (distinct (cdr l))
     (cons (car l) (distinct (cdr l)))))
+
+(defn distinct-reverse-impl (acc l)
+  (cond
+    (nil? l) acc
+    (contains? (car l) (cdr l)) (distinct-reverse-impl acc (cdr l))
+    (distinct-reverse-impl (cons (car l) acc) (cdr l))))
+(def distinct-reverse (distinct-reverse-impl nil))
+(defn distinct-tco (l) (reverse (distinct-reverse l)))
+
+; Imperative control macros (powered by TCO + fix, hygiene via space-containing symbol)
+(defmacro while (condition)
+  (do
+    (def self-sym (symbol "while self"))
+    (list fix
+      (list lambda (list self-sym)
+        (list cond condition
+          (append (cons do rest-args) (list (list self-sym self-sym)))
+          nil)))))
+
+(defmacro when (condition)
+  (list cond condition (cons do rest-args) nil))
 
 (defn apply (f args) (eval (cons f args)))
 

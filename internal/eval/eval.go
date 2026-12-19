@@ -147,245 +147,264 @@ func (e *Evaluator) LoadFile(path string) (ast.Value, error) {
 	return e.EvalSource(string(data))
 }
 
+// lazyCall is an internal trampoline thunk representing a deferred tail call.
+// It is intentionally NOT an ast.Value so it can never leak into user ASTs.
+type lazyCall struct {
+	expr  ast.Value
+	scope ast.Environment
+}
+
 // Eval evaluates expr in the evaluator's global environment.
 func (e *Evaluator) Eval(expr ast.Value) (ast.Value, error) {
 	return e.EvalIn(expr, e.global)
 }
 
-// EvalIn evaluates expr in the specified environment.
+// EvalIn evaluates expr strictly in the specified environment.
 func (e *Evaluator) EvalIn(expr ast.Value, scope ast.Environment) (ast.Value, error) {
+	val, _, err := e.evalWithStrict(expr, scope, true)
+	return val, err
+}
+
+func (e *Evaluator) evalWithStrict(expr ast.Value, scope ast.Environment, strict bool) (ast.Value, *lazyCall, error) {
 	if expr == nil {
-		return nil, ast.ErrInvalidValue
+		return nil, nil, ast.ErrInvalidValue
 	}
 
 	if sym, ok := expr.(ast.Symbol); ok {
-		return scope.Get(sym)
+		val, err := scope.Get(sym)
+		return val, nil, err
 	}
 
 	if !ast.IsList(expr) {
-		return expr, nil
+		return expr, nil, nil
 	}
 	if ast.IsNil(expr) {
-		return ast.Nil, nil
+		return ast.Nil, nil, nil
 	}
 
 	rawHead, err := ast.Car(expr)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	tail, err := ast.Cdr(expr)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 
 	head, err := e.EvalIn(rawHead, scope)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 
 	switch h := head.(type) {
 	case ast.Op:
-		return e.evalOp(h, tail, expr, scope)
+		val, err := e.evalOp(h, tail, expr, scope)
+		return val, nil, err
 	case ast.Pred:
-		return e.evalPred(h, tail, expr, scope)
+		val, err := e.evalPred(h, tail, expr, scope)
+		return val, nil, err
 	case ast.SpecialForm:
-		return e.evalSpecialForm(h, tail, expr, scope)
+		return e.evalSpecialForm(h, tail, expr, scope, strict)
 	case *ast.Lambda:
-		return e.callLambda(h, tail, expr, scope)
+		return e.callLambda(h, tail, expr, scope, strict)
 	case *ast.Dambda:
-		return e.callDambda(h, tail, expr, scope)
+		return e.callDambda(h, tail, expr, scope, strict)
 	case *ast.Racro:
-		return e.callRacro(h, tail, expr, scope)
+		return e.callRacro(h, tail, expr, scope, strict)
 	default:
-		return nil, fmt.Errorf("%w: %s in %s", ErrNotCallable, formatForm(head), formatForm(expr))
+		return nil, nil, fmt.Errorf("%w: %s in %s", ErrNotCallable, formatForm(head), formatForm(expr))
 	}
 }
 
-func (e *Evaluator) evalSpecialForm(sf ast.SpecialForm, tail *ast.List, form ast.Value, scope ast.Environment) (ast.Value, error) {
+func (e *Evaluator) evalSpecialForm(sf ast.SpecialForm, tail *ast.List, form ast.Value, scope ast.Environment, strict bool) (ast.Value, *lazyCall, error) {
 	switch sf {
 	case ast.SFQuote:
 		args, err := expectArgs(tail, 1, form)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
-		return args[0], nil
+		return args[0], nil, nil
 
 	case ast.SFTypeof:
 		args, err := expectArgs(tail, 1, form)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		val, err := e.EvalIn(args[0], scope)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		name, err := ast.TypeName(val)
 		if err != nil {
-			return nil, fmt.Errorf("in %s: %w", formatForm(form), err)
+			return nil, nil, fmt.Errorf("in %s: %w", formatForm(form), err)
 		}
-		return ast.String(name), nil
+		return ast.String(name), nil, nil
 
 	case ast.SFCons:
 		args, err := expectArgs(tail, 2, form)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		head, err := e.EvalIn(args[0], scope)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		rest, err := e.EvalIn(args[1], scope)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		res, err := ast.Cons(head, rest)
 		if err != nil {
-			return nil, fmt.Errorf("%w: %v in %s", ErrType, err, formatForm(form))
+			return nil, nil, fmt.Errorf("%w: %v in %s", ErrType, err, formatForm(form))
 		}
-		return res, nil
+		return res, nil, nil
 
 	case ast.SFCar:
 		args, err := expectArgs(tail, 1, form)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		arg, err := e.EvalIn(args[0], scope)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		if !ast.IsList(arg) {
 			if e.opts.ImplicitListInterface {
-				return arg, nil
+				return arg, nil, nil
 			}
-			return nil, fmt.Errorf("%w: car expects list, got %s in %s", ErrType, typeOfSafe(arg), formatForm(form))
+			return nil, nil, fmt.Errorf("%w: car expects list, got %s in %s", ErrType, typeOfSafe(arg), formatForm(form))
 		}
 		res, err := ast.Car(arg)
 		if err != nil {
-			return nil, fmt.Errorf("in %s: %w", formatForm(form), err)
+			return nil, nil, fmt.Errorf("in %s: %w", formatForm(form), err)
 		}
-		return res, nil
+		return res, nil, nil
 
 	case ast.SFCdr:
 		args, err := expectArgs(tail, 1, form)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		arg, err := e.EvalIn(args[0], scope)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		if !ast.IsList(arg) {
 			if e.opts.ImplicitListInterface {
-				return ast.Nil, nil
+				return ast.Nil, nil, nil
 			}
-			return nil, fmt.Errorf("%w: cdr expects list, got %s in %s", ErrType, typeOfSafe(arg), formatForm(form))
+			return nil, nil, fmt.Errorf("%w: cdr expects list, got %s in %s", ErrType, typeOfSafe(arg), formatForm(form))
 		}
 		res, err := ast.Cdr(arg)
 		if err != nil {
-			return nil, fmt.Errorf("in %s: %w", formatForm(form), err)
+			return nil, nil, fmt.Errorf("in %s: %w", formatForm(form), err)
 		}
-		return res, nil
+		return res, nil, nil
 
 	case ast.SFCond:
-		return e.evalCond(tail, form, scope)
+		return e.evalCond(tail, form, scope, strict)
 
 	case ast.SFEval:
 		args, err := expectArgs(tail, 1, form)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		tree, err := e.EvalIn(args[0], scope)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
-		return e.EvalIn(tree, scope)
+		return e.evalWithStrict(tree, scope, strict)
 
 	case ast.SFSymbol:
 		args, err := expectArgs(tail, 1, form)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		val, err := e.EvalIn(args[0], scope)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		text, err := ast.Repr(val)
 		if err != nil {
-			return nil, fmt.Errorf("in %s: %w", formatForm(form), err)
+			return nil, nil, fmt.Errorf("in %s: %w", formatForm(form), err)
 		}
 		sym, err := ast.NewSymbol(text)
 		if err != nil {
-			return nil, fmt.Errorf("in %s: %w", formatForm(form), err)
+			return nil, nil, fmt.Errorf("in %s: %w", formatForm(form), err)
 		}
-		return sym, nil
+		return sym, nil, nil
 
 	case ast.SFDo:
-		return e.evalDo(tail, scope)
+		return e.evalDo(tail, scope, strict)
 
 	case ast.SFPrint:
-		return e.evalPrint(tail, form, scope)
+		val, err := e.evalPrint(tail, form, scope)
+		return val, nil, err
 
 	case ast.SFRead:
-		return e.evalRead(tail, form, scope)
+		val, err := e.evalRead(tail, form, scope)
+		return val, nil, err
 
 	case ast.SFDef:
-		return e.evalBindPairs(tail, form, scope, false)
+		val, err := e.evalBindPairs(tail, form, scope, false)
+		return val, nil, err
 
 	case ast.SFSet:
-		return e.evalBindPairs(tail, form, scope, true)
+		val, err := e.evalBindPairs(tail, form, scope, true)
+		return val, nil, err
 
 	case ast.SFLambda:
 		params, body, err := parseCallableForm(tail, form)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
-		return &ast.Lambda{Params: params, Body: body, Env: scope}, nil
+		return &ast.Lambda{Params: params, Body: body, Env: scope}, nil, nil
 
 	case ast.SFDambda:
 		params, body, err := parseCallableForm(tail, form)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
-		return &ast.Dambda{Params: params, Body: body}, nil
+		return &ast.Dambda{Params: params, Body: body}, nil, nil
 
 	case ast.SFRacro:
 		params, body, err := parseCallableForm(tail, form)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
-		return &ast.Racro{Params: params, Body: body}, nil
+		return &ast.Racro{Params: params, Body: body}, nil, nil
 
 	case ast.SFDefmacro:
 		args, err := expectArgs(tail, 3, form)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		name, ok := args[0].(ast.Symbol)
 		if !ok || !ast.IsSymbol(name) {
-			return nil, fmt.Errorf("%w: defmacro name must be a symbol, got %s in %s", ErrType, formatForm(args[0]), formatForm(form))
+			return nil, nil, fmt.Errorf("%w: defmacro name must be a symbol, got %s in %s", ErrType, formatForm(args[0]), formatForm(form))
 		}
 		paramsTail, err := ast.Cons(args[1], mustConsVal(args[2], ast.Nil))
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		params, body, err := parseCallableForm(paramsTail, form)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		if err := e.macros.Define(name, &ast.Lambda{Params: params, Body: body, Env: scope}); err != nil {
-			return nil, fmt.Errorf("in %s: %w", formatForm(form), err)
+			return nil, nil, fmt.Errorf("in %s: %w", formatForm(form), err)
 		}
-		return ast.Nil, nil
+		return ast.Nil, nil, nil
 
 	case ast.SFPanic:
 		parts, err := e.evalDisplayArgs(tail, form, scope)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
-		return nil, fmt.Errorf("%w: %s", ErrPanic, strings.Join(parts, " "))
+		return nil, nil, fmt.Errorf("%w: %s", ErrPanic, strings.Join(parts, " "))
 
 	default:
-		return nil, fmt.Errorf("%w: unsupported special form %s", ErrNotCallable, formatForm(form))
+		return nil, nil, fmt.Errorf("%w: unsupported special form %s", ErrNotCallable, formatForm(form))
 	}
 }
 
@@ -462,28 +481,45 @@ func parseCallableForm(tail *ast.List, form ast.Value) (*ast.List, ast.Value, er
 	return params, args[1], nil
 }
 
-func (e *Evaluator) callLambda(fn *ast.Lambda, tail *ast.List, form ast.Value, callScope ast.Environment) (ast.Value, error) {
+func (e *Evaluator) callLambda(fn *ast.Lambda, tail *ast.List, form ast.Value, callScope ast.Environment, strict bool) (ast.Value, *lazyCall, error) {
 	newScope := fn.Env.Child()
 	remParams, partial, err := e.bindCallArgs(fn.Params, tail, callScope, newScope)
 	if err != nil {
-		return nil, fmt.Errorf("in %s: %w", formatForm(form), err)
+		return nil, nil, fmt.Errorf("in %s: %w", formatForm(form), err)
 	}
 	if partial {
-		return &ast.Lambda{Params: remParams, Body: fn.Body, Env: newScope}, nil
+		return &ast.Lambda{Params: remParams, Body: fn.Body, Env: newScope}, nil, nil
 	}
-	return e.EvalIn(fn.Body, newScope)
+	return e.trampoline(&lazyCall{expr: fn.Body, scope: newScope}, strict)
 }
 
-func (e *Evaluator) callDambda(fn *ast.Dambda, tail *ast.List, form ast.Value, callScope ast.Environment) (ast.Value, error) {
+func (e *Evaluator) callDambda(fn *ast.Dambda, tail *ast.List, form ast.Value, callScope ast.Environment, strict bool) (ast.Value, *lazyCall, error) {
 	newScope := callScope.Child()
 	_, partial, err := e.bindCallArgs(fn.Params, tail, callScope, newScope)
 	if err != nil {
-		return nil, fmt.Errorf("in %s: %w", formatForm(form), err)
+		return nil, nil, fmt.Errorf("in %s: %w", formatForm(form), err)
 	}
 	if partial {
-		return nil, fmt.Errorf("%w: partial application is not supported for dambda in %s", ErrArity, formatForm(form))
+		return nil, nil, fmt.Errorf("%w: partial application is not supported for dambda in %s", ErrArity, formatForm(form))
 	}
-	return e.EvalIn(fn.Body, newScope)
+	return e.trampoline(&lazyCall{expr: fn.Body, scope: newScope}, strict)
+}
+
+func (e *Evaluator) trampoline(lc *lazyCall, strict bool) (ast.Value, *lazyCall, error) {
+	if !strict {
+		return nil, lc, nil
+	}
+	for lc != nil {
+		val, next, err := e.evalWithStrict(lc.expr, lc.scope, false)
+		if err != nil {
+			return nil, nil, err
+		}
+		if next == nil {
+			return val, nil, nil
+		}
+		lc = next
+	}
+	return ast.Nil, nil, nil
 }
 
 // bindCallArgs evaluates call arguments in callScope and binds them into targetScope.
@@ -557,70 +593,74 @@ func (e *Evaluator) bindCallArgs(params, args *ast.List, callScope, targetScope 
 	}
 }
 
-func (e *Evaluator) evalCond(tail *ast.List, form ast.Value, scope ast.Environment) (ast.Value, error) {
+func (e *Evaluator) evalCond(tail *ast.List, form ast.Value, scope ast.Environment, strict bool) (ast.Value, *lazyCall, error) {
 	if ast.IsNil(tail) {
-		return nil, fmt.Errorf("%w: empty cond in %s", ErrArity, formatForm(form))
+		return nil, nil, fmt.Errorf("%w: empty cond in %s", ErrArity, formatForm(form))
 	}
 
 	cur := tail
 	for !ast.IsNil(cur) {
 		first, err := ast.Car(cur)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		afterFirst, err := ast.Cdr(cur)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 
 		if ast.IsNil(afterFirst) {
-			return e.EvalIn(first, scope)
+			return e.evalWithStrict(first, scope, strict)
 		}
 
 		condVal, err := e.EvalIn(first, scope)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		b, ok := condVal.(ast.Bool)
 		if !ok {
-			return nil, fmt.Errorf("%w: cond condition must be bool, got %s in %s", ErrType, typeOfSafe(condVal), formatForm(form))
+			return nil, nil, fmt.Errorf("%w: cond condition must be bool, got %s in %s", ErrType, typeOfSafe(condVal), formatForm(form))
 		}
 
 		branch, err := ast.Car(afterFirst)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		if bool(b) {
-			return e.EvalIn(branch, scope)
+			return e.evalWithStrict(branch, scope, strict)
 		}
 
 		cur, err = ast.Cdr(afterFirst)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 	}
 
-	return nil, fmt.Errorf("%w in %s", ErrNoMatchingCondBranch, formatForm(form))
+	return nil, nil, fmt.Errorf("%w in %s", ErrNoMatchingCondBranch, formatForm(form))
 }
 
-func (e *Evaluator) evalDo(tail *ast.List, scope ast.Environment) (ast.Value, error) {
-	var result ast.Value = ast.Nil
+func (e *Evaluator) evalDo(tail *ast.List, scope ast.Environment, strict bool) (ast.Value, *lazyCall, error) {
+	if ast.IsNil(tail) {
+		return ast.Nil, nil, nil
+	}
 	cur := tail
-	for !ast.IsNil(cur) {
+	for {
 		raw, err := ast.Car(cur)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
-		result, err = e.EvalIn(raw, scope)
+		next, err := ast.Cdr(cur)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
-		cur, err = ast.Cdr(cur)
-		if err != nil {
-			return nil, err
+		if ast.IsNil(next) {
+			return e.evalWithStrict(raw, scope, strict)
 		}
+		if _, err := e.EvalIn(raw, scope); err != nil {
+			return nil, nil, err
+		}
+		cur = next
 	}
-	return result, nil
 }
 
 func (e *Evaluator) evalPrint(tail *ast.List, form ast.Value, scope ast.Environment) (ast.Value, error) {

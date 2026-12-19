@@ -139,7 +139,7 @@ func sameValue(a, b ast.Value) bool {
 	return ast.Equal(a, b)
 }
 
-func (e *Evaluator) callRacro(fn *ast.Racro, tail *ast.List, form ast.Value, callScope ast.Environment) (ast.Value, error) {
+func (e *Evaluator) callRacro(fn *ast.Racro, tail *ast.List, form ast.Value, callScope ast.Environment, strict bool) (ast.Value, *lazyCall, error) {
 	subEnv := env.New(env.Config{})
 	pCur := fn.Params
 	aCur := tail
@@ -147,45 +147,45 @@ func (e *Evaluator) callRacro(fn *ast.Racro, tail *ast.List, form ast.Value, cal
 	for {
 		if ast.IsNil(pCur) {
 			if err := subEnv.Define(restArgsSym, aCur); err != nil {
-				return nil, fmt.Errorf("in %s: %w", formatForm(form), err)
+				return nil, nil, fmt.Errorf("in %s: %w", formatForm(form), err)
 			}
 			break
 		}
 		if ast.IsNil(aCur) {
 			expandedBody, err := racroExpand(fn.Body, subEnv)
 			if err != nil {
-				return nil, fmt.Errorf("in %s: %w", formatForm(form), err)
+				return nil, nil, fmt.Errorf("in %s: %w", formatForm(form), err)
 			}
-			return &ast.Racro{Params: pCur, Body: expandedBody}, nil
+			return &ast.Racro{Params: pCur, Body: expandedBody}, nil, nil
 		}
 
 		pVal, err := ast.Car(pCur)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		aRaw, err := ast.Car(aCur)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		if err := subEnv.Define(pVal.(ast.Symbol), aRaw); err != nil {
-			return nil, fmt.Errorf("in %s: %w", formatForm(form), err)
+			return nil, nil, fmt.Errorf("in %s: %w", formatForm(form), err)
 		}
 
 		pCur, err = ast.Cdr(pCur)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		aCur, err = ast.Cdr(aCur)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 	}
 
 	expanded, err := racroExpand(fn.Body, subEnv)
 	if err != nil {
-		return nil, fmt.Errorf("in %s: %w", formatForm(form), err)
+		return nil, nil, fmt.Errorf("in %s: %w", formatForm(form), err)
 	}
-	return e.EvalIn(expanded, callScope)
+	return e.evalWithStrict(expanded, callScope, strict)
 }
 
 // racroExpand substitutes symbols bound in subEnv while leaving unknown symbols
