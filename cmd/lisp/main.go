@@ -23,9 +23,13 @@ func main() {
 		os.Exit(1)
 	}
 
-	fmt.Fprintln(os.Stdout, "lisp-go REPL (:l <file> to load, Ctrl+D to exit)")
+	fmt.Fprintln(os.Stdout, "lisp-go REPL (:l <file> to load, :s ei to toggle iterative eval, Ctrl+D to exit)")
 	for {
-		fmt.Fprint(os.Stdout, ">> ")
+		if ev.EvalIterEnabled() {
+			fmt.Fprint(os.Stdout, "i>> ")
+		} else {
+			fmt.Fprint(os.Stdout, "r>> ")
+		}
 		line, err := reader.ReadString('\n')
 		if err != nil {
 			if errors.Is(err, io.EOF) && strings.TrimSpace(line) == "" {
@@ -39,6 +43,14 @@ func main() {
 		}
 
 		trimmed := strings.TrimSpace(line)
+		if trimmed == ":s ei" {
+			ev.SetEvalIter(!ev.EvalIterEnabled())
+			fmt.Fprintf(os.Stdout, "eval_iter = %v\n", ev.EvalIterEnabled())
+			if errors.Is(err, io.EOF) {
+				return
+			}
+			continue
+		}
 		if strings.HasPrefix(trimmed, ":l ") {
 			path := strings.TrimSpace(strings.TrimPrefix(trimmed, ":l "))
 			res, loadErr := ev.LoadFile(path)

@@ -41,6 +41,8 @@ type Options struct {
 	AutoQuoting bool
 	// ImmutableMode forbids set! and re-defining an existing binding in the same scope.
 	ImmutableMode bool
+	// EvalIter selects the explicit-stack iterative evaluator instead of recursive TCO eval.
+	EvalIter bool
 }
 
 // Option is a functional option for configuring an Evaluator.
@@ -82,6 +84,23 @@ func WithImmutableMode(enabled bool) Option {
 	return func(e *Evaluator) {
 		e.opts.ImmutableMode = enabled
 	}
+}
+
+// WithEvalIter selects the iterative explicit-stack evaluator.
+func WithEvalIter(enabled bool) Option {
+	return func(e *Evaluator) {
+		e.opts.EvalIter = enabled
+	}
+}
+
+// SetEvalIter switches between iterative and recursive TCO evaluation at runtime.
+func (e *Evaluator) SetEvalIter(enabled bool) {
+	e.opts.EvalIter = enabled
+}
+
+// EvalIterEnabled reports whether the iterative evaluator is active.
+func (e *Evaluator) EvalIterEnabled() bool {
+	return e.opts.EvalIter
 }
 
 // Evaluator evaluates Lisp AST values in a root environment.
@@ -159,8 +178,11 @@ func (e *Evaluator) Eval(expr ast.Value) (ast.Value, error) {
 	return e.EvalIn(expr, e.global)
 }
 
-// EvalIn evaluates expr strictly in the specified environment.
+// EvalIn evaluates expr strictly in the specified environment using the active engine.
 func (e *Evaluator) EvalIn(expr ast.Value, scope ast.Environment) (ast.Value, error) {
+	if e.opts.EvalIter {
+		return e.EvalIter(expr, scope)
+	}
 	val, _, err := e.evalWithStrict(expr, scope, true)
 	return val, err
 }
@@ -675,8 +697,28 @@ func (e *Evaluator) evalPrint(tail *ast.List, form ast.Value, scope ast.Environm
 }
 
 func (e *Evaluator) evalRead(tail *ast.List, form ast.Value, scope ast.Environment) (ast.Value, error) {
-	if !ast.IsNil(tail) {
-		parts, err := e.evalDisplayArgs(tail, form, scope)
+	var vals []ast.Value
+	for cur := tail; !ast.IsNil(cur); {
+		raw, err := ast.Car(cur)
+		if err != nil {
+			return nil, err
+		}
+		v, err := e.EvalIn(raw, scope)
+		if err != nil {
+			return nil, err
+		}
+		vals = append(vals, v)
+		cur, err = ast.Cdr(cur)
+		if err != nil {
+			return nil, err
+		}
+	}
+	return e.readWithPromptValues(vals, form)
+}
+
+func (e *Evaluator) readWithPromptValues(promptVals []ast.Value, form ast.Value) (ast.Value, error) {
+	if len(promptVals) > 0 {
+		parts, err := formatDisplayValues(promptVals, form)
 		if err != nil {
 			return nil, err
 		}
